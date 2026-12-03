@@ -11,6 +11,7 @@ Rectangle {
   property string displayName: ""
   property int signalStrength: -1
   property bool secure: false
+  property bool enterprise: false
   property bool savedConnection: false
   property bool connected: false
   property bool selected: false
@@ -76,7 +77,7 @@ Rectangle {
       width: parent.width
       text: row.connected ? "connected"
           : row.savedConnection ? "saved"
-          : row.secure ? "secured" : "open"
+          : row.enterprise ? "enterprise" : row.secure ? "secured" : "open"
       color: row.connected ? row.accent : Theme.fg4
       elide: Text.ElideRight
       font { family: Theme.fontFamily; pixelSize: 10 }

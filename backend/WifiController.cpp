@@ -58,6 +58,10 @@ constexpr auto kRootPath = "/";
 
 constexpr uint kWifiDeviceType = 2;
 constexpr uint kAccessPointPrivacyFlag = 0x1;
+// NM_802_11_AP_SEC_KEY_MGMT_* bits of the AccessPoint WpaFlags and RsnFlags
+constexpr uint kKeyMgmtPsk = 0x100;
+constexpr uint kKeyMgmt8021x = 0x200;
+constexpr uint kKeyMgmtSae = 0x400;
 
 QDBusArgument &operator<<(QDBusArgument &argument, const ConnectionSettingsMap &settings) {
     argument.beginMap(QMetaType::fromType<QString>(), QMetaType::fromType<QVariantMap>());
@@ -442,10 +446,9 @@ void WifiController::updateCurrentNetworkInfo() {
                     QStringLiteral("RsnFlags")
                 ).toUInt();
 
-                constexpr uint kSecKeyMgmtSae = 0x400;
                 if (!(flags & kAccessPointPrivacyFlag) && wpaFlags == 0 && rsnFlags == 0)
                     security = QStringLiteral("Open");
-                else if ((rsnFlags & kSecKeyMgmtSae) != 0)
+                else if ((rsnFlags & kKeyMgmtSae) != 0)
                     security = QStringLiteral("WPA3");
                 else if (rsnFlags != 0)
                     security = QStringLiteral("WPA2");
@@ -690,7 +693,7 @@ void WifiController::forgetNetwork(const QString &ssid) {
         refreshNetworksInternal(false, true);
 }
 
-void WifiController::connectToNetwork(const QString &ssid, const QString &password) {
+void WifiController::connectToNetwork(const QString &ssid, const QString &password, const QString &identity) {
     clearMessages();
 
     const QString trimmedSsid = ssid.trimmed();
@@ -793,7 +796,7 @@ void WifiController::connectToNetwork(const QString &ssid, const QString &passwo
     if (selectedNetwork->savedConnection) {
         ok = activateSavedConnection(trimmedSsid, accessPointPath);
     } else {
-        ok = addAndActivateConnection(trimmedSsid, accessPointPath, password, selectedNetwork->secure);
+        ok = addAndActivateConnection(trimmedSsid, accessPointPath, password, identity, selectedNetwork->type, selectedNetwork->secure);
     }
 
     m_actionInProgress = false;
@@ -1478,6 +1481,7 @@ void WifiController::refreshNetworksInternal(bool rescan, bool triggeredBySignal
             QStringLiteral("RsnFlags")
         ).toUInt();
         const bool secure = (flags & kAccessPointPrivacyFlag) != 0 || wpaFlags != 0 || rsnFlags != 0;
+        const uint keyMgmt = wpaFlags | rsnFlags;
         const bool connected = !m_currentSsid.isEmpty() && ssid == m_currentSsid;
         const QString key = ssid.isEmpty() ? QStringLiteral("__hidden__") : ssid;
 
@@ -1485,7 +1489,15 @@ void WifiController::refreshNetworksInternal(bool rescan, bool triggeredBySignal
         nextEntry.objectPath = accessPointPath;
         nextEntry.ssid = ssid;
         nextEntry.displayName = labelForSsid(ssid);
-        nextEntry.type = secure ? QStringLiteral("secure") : QStringLiteral("open");
+        // same type names as iwd: "8021x" asks for a user name as well
+        if (keyMgmt & kKeyMgmt8021x)
+            nextEntry.type = QStringLiteral("8021x");
+        else if (keyMgmt & kKeyMgmtPsk)
+            nextEntry.type = QStringLiteral("psk");
+        else if (keyMgmt & kKeyMgmtSae)
+            nextEntry.type = QStringLiteral("sae");
+        else
+            nextEntry.type = secure ? QStringLiteral("secure") : QStringLiteral("open");
         nextEntry.signal = signal;
         nextEntry.secure = secure;
         nextEntry.savedConnection = m_savedConnectionsBySsid.contains(ssid);
@@ -1987,9 +1999,15 @@ bool WifiController::activateSavedConnection(const QString &ssid, const QString 
     return true;
 }
 
-bool WifiController::addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, bool secure) {
+bool WifiController::addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, const QString &identity, const QString &networkType, bool secure) {
     if (!isValidPath(accessPointPath)) {
         setErrorMessage(QStringLiteral("Selected network is no longer available."));
+        return false;
+    }
+
+    const bool enterprise = networkType == QLatin1String("8021x");
+    if (enterprise && identity.trimmed().isEmpty()) {
+        setErrorMessage(QStringLiteral("Enter a user name first."));
         return false;
     }
 
@@ -2020,9 +2038,27 @@ bool WifiController::addAndActivateConnection(const QString &ssid, const QString
     ipv6Section.insert(QStringLiteral("method"), QStringLiteral("auto"));
     settings.insert(QStringLiteral("ipv6"), ipv6Section);
 
-    if (secure) {
+    if (enterprise) {
+        // PEAP with MSCHAPv2 inside: the user name and password login that
+        // corporate and school networks use. No CA certificate is set, so the
+        // RADIUS server certificate is not checked.
         QVariantMap securitySection;
-        securitySection.insert(QStringLiteral("key-mgmt"), QStringLiteral("wpa-psk"));
+        securitySection.insert(QStringLiteral("key-mgmt"), QStringLiteral("wpa-eap"));
+        settings.insert(QStringLiteral("802-11-wireless-security"), securitySection);
+
+        QVariantMap eapSection;
+        eapSection.insert(QStringLiteral("eap"), QStringList {QStringLiteral("peap")});
+        eapSection.insert(QStringLiteral("phase2-auth"), QStringLiteral("mschapv2"));
+        eapSection.insert(QStringLiteral("identity"), identity.trimmed());
+        eapSection.insert(QStringLiteral("password"), password);
+        settings.insert(QStringLiteral("802-1x"), eapSection);
+    } else if (secure) {
+        // a WPA3-only network rejects wpa-psk, a mixed WPA2/WPA3 one takes it
+        QVariantMap securitySection;
+        securitySection.insert(
+            QStringLiteral("key-mgmt"),
+            networkType == QLatin1String("sae") ? QStringLiteral("sae") : QStringLiteral("wpa-psk")
+        );
         securitySection.insert(QStringLiteral("psk"), password);
         settings.insert(QStringLiteral("802-11-wireless-security"), securitySection);
     }

@@ -73,9 +73,11 @@ This fork lives at [github.com/lanjak/ChillPill-Shell](https://github.com/lanjak
 - Quickshell starts in QApplication mode, which tray menus need.
 - The clock rolls the digits that change, like the cpu, ram and netSpeed modules.
 - Bar text uses greyscale antialiasing. With subpixel antialiasing set on the desktop, some text showed coloured edges.
+- Wi-Fi with NetworkManager: an 802.1X (enterprise) network shows "enterprise" and asks for a user name and a password. The panel connects with PEAP and MSCHAPv2 and does not check the server certificate. Networks that need a certificate or another EAP method still need `nmcli` or `nm-connection-editor`.
 
 **Fixes**
 - The power buttons in the mini dashboard showed empty boxes. They now use the Nerd Font.
+- A WPA3-only (SAE) network did not connect from the Wi-Fi panel, because the panel always asked NetworkManager for WPA-PSK.
 - Tooltips on a monitor to the right of the first monitor were off screen. Each tooltip now shows on its own pill's monitor.
 - The weather forecast temperatures always showed 0.
 - Weather icon colours now follow theme changes without a new fetch.

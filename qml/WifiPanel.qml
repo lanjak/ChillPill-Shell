@@ -20,6 +20,7 @@ Item {
   property string passwordDraft: ""    // survives list rebuilds
   property bool forgetOpen: false      // hero card forget footer
   property bool heroActive: false      // keyboard selection is on the hero card
+  property string identityDraft: ""
 
   readonly property color accent: Theme.netConnected
   readonly property color accentHover: Qt.lighter(accent, 1.1)
@@ -45,6 +46,7 @@ Item {
     passwordPromptVisible = false
     passwordPromptSsid = ""
     passwordDraft = ""
+    identityDraft = ""
   }
 
   // reveal a cut-off row
@@ -709,6 +711,7 @@ Item {
 
             function restorePrompt() {
               if (!promptOpen) return
+              netPrompt.setIdentity(wifiPanel.identityDraft)
               netPrompt.setText(wifiPanel.passwordDraft)
               netPrompt.focusField()
             }
@@ -723,6 +726,7 @@ Item {
               displayName: model.displayName
               signalStrength: model.signal
               secure: model.secure
+              enterprise: model.type === "8021x"
               savedConnection: model.savedConnection
               connected: model.connected
               selected: netGroup.index === list.currentIndex
@@ -746,6 +750,7 @@ Item {
               accent: wifiPanel.accent
               shown: netGroup.promptOpen
               ssid: netRow.ssid
+              needsIdentity: model.type === "8021x"
 
               // geometry is final after the grow anim
               onOpened: {
@@ -754,9 +759,10 @@ Item {
               }
 
               onEdited: (text) => wifiPanel.passwordDraft = text
+              onIdentityEdited: (text) => wifiPanel.identityDraft = text
 
-              onSubmitted: (password) => {
-                WifiController.connectToNetwork(netRow.ssid, password)
+              onSubmitted: (password, identity) => {
+                WifiController.connectToNetwork(netRow.ssid, password, identity)
                 wifiPanel.closePrompt()
               }
 

@@ -70,7 +70,7 @@ public:
     Q_INVOKABLE void setEnabled(bool enabled);
     Q_INVOKABLE void disconnectCurrent();
     Q_INVOKABLE void forgetNetwork(const QString &ssid);
-    Q_INVOKABLE void connectToNetwork(const QString &ssid, const QString &password = QString());
+    Q_INVOKABLE void connectToNetwork(const QString &ssid, const QString &password = QString(), const QString &identity = QString());
     Q_INVOKABLE void clearMessages();
 
 signals:
@@ -141,7 +141,7 @@ private:
 
     QString errorTextForReply(const QDBusMessage &reply, const QString &fallback) const;
     bool activateSavedConnection(const QString &ssid, const QString &accessPointPath);
-    bool addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, bool secure);
+    bool addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, const QString &identity, const QString &networkType, bool secure);
 
     WifiNetworkModel m_networks;
     QHash<QString, QString> m_savedConnectionsBySsid;
