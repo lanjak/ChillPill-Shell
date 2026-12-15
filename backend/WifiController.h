@@ -1,5 +1,6 @@
 #pragma once
 
+#include "EnterpriseTrust.h"
 #include "WifiNetworkModel.h"
 
 #include <QDBusArgument>
@@ -42,6 +43,8 @@ class WifiController final : public QObject {
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(QString unsupportedReason READ unsupportedReason NOTIFY unsupportedReasonChanged)
     Q_PROPERTY(QAbstractItemModel *networks READ networks CONSTANT)
+    // set while the user checks the server certificate of a new 802.1X network
+    Q_PROPERTY(QVariantMap certificateReview READ certificateReview NOTIFY certificateReviewChanged)
 
 public:
     using ConnectionSettingsMap = QMap<QString, QVariantMap>;
@@ -64,13 +67,17 @@ public:
     QString errorMessage() const;
     QString unsupportedReason() const;
     QAbstractItemModel *networks();
+    QVariantMap certificateReview() const;
 
     Q_INVOKABLE void refreshState();
     Q_INVOKABLE void refreshNetworks(bool rescan = false);
     Q_INVOKABLE void setEnabled(bool enabled);
     Q_INVOKABLE void disconnectCurrent();
     Q_INVOKABLE void forgetNetwork(const QString &ssid);
-    Q_INVOKABLE void connectToNetwork(const QString &ssid, const QString &password = QString(), const QString &identity = QString());
+    // enterprise: eap ("peap", "ttls"), phase2 ("mschapv2", "gtc", "pap"), anonymousIdentity
+    Q_INVOKABLE void connectToNetwork(const QString &ssid, const QString &password = QString(), const QString &identity = QString(), const QVariantMap &enterprise = QVariantMap());
+    Q_INVOKABLE void trustCertificate();
+    Q_INVOKABLE void rejectCertificate();
     Q_INVOKABLE void clearMessages();
 
 signals:
@@ -87,6 +94,7 @@ signals:
     void infoMessageChanged();
     void errorMessageChanged();
     void unsupportedReasonChanged();
+    void certificateReviewChanged();
 
 private slots:
     void handleNameOwnerChanged(const QString &name, const QString &oldOwner, const QString &newOwner);
@@ -101,9 +109,22 @@ private slots:
     void handleIwdInterfacesRemoved(const QDBusObjectPath &objectPath, const QStringList &interfaces);
     void handleNewConnection(const QDBusObjectPath &connectionPath);
     void handleConnectionRemoved(const QDBusObjectPath &connectionPath);
+    void handleCertification(const QVariantMap &certificate);
+    void handleProbeStateChanged(uint state, uint reason);
+    void finishProbe();
 
 private:
     friend class IwdAgent;
+
+    struct EnterpriseLogin {
+        QString ssid;
+        QString accessPointPath;
+        QString identity;
+        QString password;
+        QString eap;
+        QString phase2;
+        QString anonymousIdentity;
+    };
 
     void detectBackend();
     void refreshStateInternal();
@@ -141,7 +162,13 @@ private:
 
     QString errorTextForReply(const QDBusMessage &reply, const QString &fallback) const;
     bool activateSavedConnection(const QString &ssid, const QString &accessPointPath);
-    bool addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, const QString &identity, const QString &networkType, bool secure);
+    bool addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, const QString &networkType, bool secure);
+    ConnectionSettingsMap baseConnectionSettings(const QString &ssid, const QString &id) const;
+    QVariantMap enterpriseSection(const EnterpriseLogin &login, const QString &password) const;
+    bool activateEnterprise(const EnterpriseLogin &login, const QByteArray &caCertificate, const QStringList &serverNames);
+    void startEnterpriseProbe(const EnterpriseLogin &login);
+    void stopProbe();
+    void clearCertificateReview();
 
     WifiNetworkModel m_networks;
     QHash<QString, QString> m_savedConnectionsBySsid;
@@ -176,4 +203,14 @@ private:
     QTimer m_stateRefreshTimer;
     QTimer m_networkRefreshTimer;
     QTimer m_scanTimeoutTimer;
+
+    // trust on first use: a probe connection collects the certificate chain
+    EnterpriseLogin m_probeLogin;
+    QMap<int, QByteArray> m_probeChain;
+    QString m_probeActivePath;
+    bool m_probing = false;
+    QTimer m_probeTimer;
+    EnterpriseLogin m_reviewLogin;
+    EnterpriseTrust::Decision m_reviewDecision;
+    QVariantMap m_certificateReview;
 };

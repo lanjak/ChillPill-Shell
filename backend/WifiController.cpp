@@ -11,6 +11,7 @@
 #include <QMap>
 #include <QMetaType>
 #include <QSet>
+#include <QSslConfiguration>
 #include <QVariant>
 #include <QUuid>
 #include <algorithm>
@@ -54,9 +55,19 @@ constexpr auto kIwdAgentObjectPath = "/com/tideisland/PillBackend/IwdAgent";
 constexpr auto kObjectManagerInterface = "org.freedesktop.DBus.ObjectManager";
 constexpr auto kIwdAgentCanceledError = "net.connman.iwd.Agent.Error.Canceled";
 constexpr auto kConnmanService = "net.connman";
+constexpr auto kNetworkManagerActiveInterface = "org.freedesktop.NetworkManager.Connection.Active";
+constexpr auto kWpaSupplicantService = "fi.w1.wpa_supplicant1";
+constexpr auto kWpaSupplicantInterface = "fi.w1.wpa_supplicant1.Interface";
+// NM_ACTIVE_CONNECTION_STATE_DEACTIVATED
+constexpr uint kActiveConnectionDeactivated = 4;
+// a probe asks for this server name, so it always stops at the certificate
+// check, before the inner (password) step of PEAP or TTLS
+constexpr auto kProbeServerName = "chillpill-probe.invalid";
+constexpr int kProbeTimeoutMs = 25000;
 constexpr auto kRootPath = "/";
 
 constexpr uint kWifiDeviceType = 2;
+// NM_DEVICE_STATE_UNMANAGED
 constexpr uint kDeviceStateUnmanaged = 10;
 constexpr uint kAccessPointPrivacyFlag = 0x1;
 // NM_802_11_AP_SEC_KEY_MGMT_* bits of the AccessPoint WpaFlags and RsnFlags
@@ -332,6 +343,10 @@ WifiController::WifiController(QObject *parent)
         refreshNetworksInternal(false, true);
     });
 
+    m_probeTimer.setSingleShot(true);
+    m_probeTimer.setInterval(kProbeTimeoutMs);
+    connect(&m_probeTimer, &QTimer::timeout, this, &WifiController::finishProbe);
+
     QDBusConnection::systemBus().connect(
         kDbusService,
         kDbusPath,
@@ -386,6 +401,10 @@ int WifiController::currentFrequency() const {
 
 QString WifiController::currentSecurity() const {
     return m_currentSecurity;
+}
+
+QVariantMap WifiController::certificateReview() const {
+    return m_certificateReview;
 }
 
 void WifiController::updateCurrentNetworkInfo() {
@@ -694,7 +713,7 @@ void WifiController::forgetNetwork(const QString &ssid) {
         refreshNetworksInternal(false, true);
 }
 
-void WifiController::connectToNetwork(const QString &ssid, const QString &password, const QString &identity) {
+void WifiController::connectToNetwork(const QString &ssid, const QString &password, const QString &identity, const QVariantMap &enterprise) {
     clearMessages();
 
     const QString trimmedSsid = ssid.trimmed();
@@ -790,6 +809,32 @@ void WifiController::connectToNetwork(const QString &ssid, const QString &passwo
     }
 
     const QString accessPointPath = selectedNetwork->objectPath;
+
+    if (selectedNetwork->type == QLatin1String("8021x") && !selectedNetwork->savedConnection) {
+        if (m_probing || !m_certificateReview.isEmpty()) {
+            setErrorMessage(QStringLiteral("Finish the server check of the other network first."));
+            return;
+        }
+        if (identity.trimmed().isEmpty()) {
+            setErrorMessage(QStringLiteral("Enter a user name first."));
+            return;
+        }
+        if (password.isEmpty()) {
+            setErrorMessage(QStringLiteral("Enter a password first."));
+            return;
+        }
+        EnterpriseLogin login;
+        login.ssid = trimmedSsid;
+        login.accessPointPath = accessPointPath;
+        login.identity = identity.trimmed();
+        login.password = password;
+        login.eap = enterprise.value(QStringLiteral("eap"), QStringLiteral("peap")).toString();
+        login.phase2 = enterprise.value(QStringLiteral("phase2"), QStringLiteral("mschapv2")).toString();
+        login.anonymousIdentity = enterprise.value(QStringLiteral("anonymousIdentity")).toString().trimmed();
+        startEnterpriseProbe(login);
+        return;
+    }
+
     m_actionInProgress = true;
     updateBusyState();
 
@@ -797,7 +842,7 @@ void WifiController::connectToNetwork(const QString &ssid, const QString &passwo
     if (selectedNetwork->savedConnection) {
         ok = activateSavedConnection(trimmedSsid, accessPointPath);
     } else {
-        ok = addAndActivateConnection(trimmedSsid, accessPointPath, password, identity, selectedNetwork->type, selectedNetwork->secure);
+        ok = addAndActivateConnection(trimmedSsid, accessPointPath, password, selectedNetwork->type, selectedNetwork->secure);
     }
 
     m_actionInProgress = false;
@@ -1202,7 +1247,6 @@ void WifiController::refreshStateInternal() {
             kNetworkManagerDeviceInterface,
             QStringLiteral("DeviceType")
         ).toUInt();
-
         if (deviceType != kWifiDeviceType)
             continue;
 
@@ -1274,7 +1318,8 @@ void WifiController::refreshStateInternal() {
             kNetworkManagerAccessPointInterface,
             QStringLiteral("Ssid")
         )));
-        setCurrentSsid(activeSsid);
+        // a server check probe associates but never connects
+        setCurrentSsid(m_probing ? QString() : activeSsid);
         if (!activeSsid.isEmpty() && m_infoMessage.startsWith(QStringLiteral("Connecting to ")))
             setInfoMessage({});
     } else {
@@ -2013,27 +2058,11 @@ bool WifiController::activateSavedConnection(const QString &ssid, const QString 
     return true;
 }
 
-bool WifiController::addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, const QString &identity, const QString &networkType, bool secure) {
-    if (!isValidPath(accessPointPath)) {
-        setErrorMessage(QStringLiteral("Selected network is no longer available."));
-        return false;
-    }
-
-    const bool enterprise = networkType == QLatin1String("8021x");
-    if (enterprise && identity.trimmed().isEmpty()) {
-        setErrorMessage(QStringLiteral("Enter a user name first."));
-        return false;
-    }
-
-    if (secure && password.trimmed().isEmpty()) {
-        setErrorMessage(QStringLiteral("Enter a password first."));
-        return false;
-    }
-
+WifiController::ConnectionSettingsMap WifiController::baseConnectionSettings(const QString &ssid, const QString &id) const {
     ConnectionSettingsMap settings;
 
     QVariantMap connectionSection;
-    connectionSection.insert(QStringLiteral("id"), ssid);
+    connectionSection.insert(QStringLiteral("id"), id);
     connectionSection.insert(QStringLiteral("type"), QStringLiteral("802-11-wireless"));
     connectionSection.insert(QStringLiteral("uuid"), QUuid::createUuid().toString(QUuid::WithoutBraces));
     connectionSection.insert(QStringLiteral("autoconnect"), false);
@@ -2052,21 +2081,41 @@ bool WifiController::addAndActivateConnection(const QString &ssid, const QString
     ipv6Section.insert(QStringLiteral("method"), QStringLiteral("auto"));
     settings.insert(QStringLiteral("ipv6"), ipv6Section);
 
-    if (enterprise) {
-        // PEAP with MSCHAPv2 inside: the user name and password login that
-        // corporate and school networks use. No CA certificate is set, so the
-        // RADIUS server certificate is not checked.
-        QVariantMap securitySection;
-        securitySection.insert(QStringLiteral("key-mgmt"), QStringLiteral("wpa-eap"));
-        settings.insert(QStringLiteral("802-11-wireless-security"), securitySection);
+    return settings;
+}
 
-        QVariantMap eapSection;
-        eapSection.insert(QStringLiteral("eap"), QStringList {QStringLiteral("peap")});
-        eapSection.insert(QStringLiteral("phase2-auth"), QStringLiteral("mschapv2"));
-        eapSection.insert(QStringLiteral("identity"), identity.trimmed());
-        eapSection.insert(QStringLiteral("password"), password);
-        settings.insert(QStringLiteral("802-1x"), eapSection);
-    } else if (secure) {
+QVariantMap WifiController::enterpriseSection(const EnterpriseLogin &login, const QString &password) const {
+    const QString eap = login.eap == QLatin1String("ttls") ? QStringLiteral("ttls") : QStringLiteral("peap");
+    QVariantMap section;
+    section.insert(QStringLiteral("eap"), QStringList {eap});
+    section.insert(QStringLiteral("identity"), login.identity);
+    section.insert(QStringLiteral("password"), password);
+    if (!login.anonymousIdentity.isEmpty())
+        section.insert(QStringLiteral("anonymous-identity"), login.anonymousIdentity);
+
+    // GTC is an EAP method inside the tunnel: TTLS takes it as phase2-autheap
+    const QString phase2 = login.phase2.isEmpty() ? QStringLiteral("mschapv2") : login.phase2;
+    if (eap == QLatin1String("ttls") && phase2 == QLatin1String("gtc"))
+        section.insert(QStringLiteral("phase2-autheap"), phase2);
+    else
+        section.insert(QStringLiteral("phase2-auth"), phase2);
+    return section;
+}
+
+bool WifiController::addAndActivateConnection(const QString &ssid, const QString &accessPointPath, const QString &password, const QString &networkType, bool secure) {
+    if (!isValidPath(accessPointPath)) {
+        setErrorMessage(QStringLiteral("Selected network is no longer available."));
+        return false;
+    }
+
+    if (secure && password.trimmed().isEmpty()) {
+        setErrorMessage(QStringLiteral("Enter a password first."));
+        return false;
+    }
+
+    ConnectionSettingsMap settings = baseConnectionSettings(ssid, ssid);
+
+    if (secure) {
         // a WPA3-only network rejects wpa-psk, a mixed WPA2/WPA3 one takes it
         QVariantMap securitySection;
         securitySection.insert(
@@ -2095,6 +2144,224 @@ bool WifiController::addAndActivateConnection(const QString &ssid, const QString
     }
 
     return true;
+}
+
+// Saves and starts the real profile. With a CA certificate, wpa_supplicant
+// checks the server chain against that root and the server name against
+// serverNames, so another server cannot get the password. Without one, the
+// user chose to connect without a check.
+bool WifiController::activateEnterprise(const EnterpriseLogin &login, const QByteArray &caCertificate, const QStringList &serverNames) {
+    ConnectionSettingsMap settings = baseConnectionSettings(login.ssid, login.ssid);
+
+    QVariantMap securitySection;
+    securitySection.insert(QStringLiteral("key-mgmt"), QStringLiteral("wpa-eap"));
+    settings.insert(QStringLiteral("802-11-wireless-security"), securitySection);
+
+    QVariantMap eapSection = enterpriseSection(login, login.password);
+    if (!caCertificate.isEmpty()) {
+        // blob scheme: the DER data itself, so the profile needs no file
+        eapSection.insert(QStringLiteral("ca-cert"), caCertificate);
+        eapSection.insert(QStringLiteral("domain-match"), serverNames.join(QLatin1Char(';')));
+    }
+    settings.insert(QStringLiteral("802-1x"), eapSection);
+
+    m_actionInProgress = true;
+    updateBusyState();
+    const QDBusMessage reply = callMethod(
+        kNetworkManagerService,
+        kNetworkManagerPath,
+        kNetworkManagerInterface,
+        QStringLiteral("AddAndActivateConnection"),
+        {
+            QVariant::fromValue(settings),
+            QVariant::fromValue(QDBusObjectPath(m_wifiDevicePath)),
+            QVariant::fromValue(QDBusObjectPath(login.accessPointPath))
+        }
+    );
+    m_actionInProgress = false;
+    updateBusyState();
+
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        setErrorMessage(errorTextForReply(reply, QStringLiteral("Unable to connect to the selected Wi-Fi network.")));
+        return false;
+    }
+
+    m_savedConnectionsDirty = true;
+    setInfoMessage(QStringLiteral("Connecting to %1...").arg(login.ssid));
+    refreshStateInternal();
+    return true;
+}
+
+// Trust on first use, step 1. A temporary profile with a dummy password asks
+// for a server name that no certificate has, so wpa_supplicant stops at the
+// certificate check: the password step never runs. wpa_supplicant announces
+// each certificate of the chain in a Certification signal. Receiving these
+// needs the D-Bus rule in dbus/chillpill-wpa-supplicant.conf.
+void WifiController::startEnterpriseProbe(const EnterpriseLogin &login) {
+    if (!isValidPath(login.accessPointPath)) {
+        setErrorMessage(QStringLiteral("Selected network is no longer available."));
+        return;
+    }
+
+    m_probeLogin = login;
+    m_probeChain.clear();
+    m_probeActivePath.clear();
+    m_probing = true;
+    m_actionInProgress = true;
+    updateBusyState();
+
+    // empty path: the signal of any wpa_supplicant interface object
+    QDBusConnection::systemBus().connect(
+        kWpaSupplicantService, QString(), kWpaSupplicantInterface, QStringLiteral("Certification"),
+        this, SLOT(handleCertification(QVariantMap))
+    );
+
+    ConnectionSettingsMap settings = baseConnectionSettings(login.ssid, QStringLiteral("ChillPill server check (%1)").arg(login.ssid));
+    QVariantMap securitySection;
+    securitySection.insert(QStringLiteral("key-mgmt"), QStringLiteral("wpa-eap"));
+    settings.insert(QStringLiteral("802-11-wireless-security"), securitySection);
+    QVariantMap eapSection = enterpriseSection(login, QUuid::createUuid().toString(QUuid::WithoutBraces));
+    eapSection.insert(QStringLiteral("domain-match"), QString::fromLatin1(kProbeServerName));
+    settings.insert(QStringLiteral("802-1x"), eapSection);
+    QVariantMap ipv4Section = settings.value(QStringLiteral("ipv4"));
+    ipv4Section.insert(QStringLiteral("never-default"), true);
+    settings.insert(QStringLiteral("ipv4"), ipv4Section);
+
+    // volatile: NetworkManager deletes the profile when it goes down
+    QVariantMap options;
+    options.insert(QStringLiteral("persist"), QStringLiteral("volatile"));
+
+    const QDBusMessage reply = callMethod(
+        kNetworkManagerService,
+        kNetworkManagerPath,
+        kNetworkManagerInterface,
+        QStringLiteral("AddAndActivateConnection2"),
+        {
+            QVariant::fromValue(settings),
+            QVariant::fromValue(QDBusObjectPath(m_wifiDevicePath)),
+            QVariant::fromValue(QDBusObjectPath(login.accessPointPath)),
+            QVariant::fromValue(options)
+        }
+    );
+
+    if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().size() < 2) {
+        stopProbe();
+        setErrorMessage(errorTextForReply(reply, QStringLiteral("Unable to check the server of the selected Wi-Fi network.")));
+        return;
+    }
+
+    m_probeActivePath = qvariant_cast<QDBusObjectPath>(reply.arguments().at(1)).path();
+    QDBusConnection::systemBus().connect(
+        kNetworkManagerService, m_probeActivePath, kNetworkManagerActiveInterface, QStringLiteral("StateChanged"),
+        this, SLOT(handleProbeStateChanged(uint,uint))
+    );
+    m_probeTimer.start();
+    setInfoMessage(QStringLiteral("Checking the server of %1...").arg(login.ssid));
+}
+
+void WifiController::handleCertification(const QVariantMap &certificate) {
+    if (!m_probing)
+        return;
+
+    const uint depth = unwrapVariant(certificate.value(QStringLiteral("depth"))).toUInt();
+    const QByteArray der = byteArrayFromVariant(certificate.value(QStringLiteral("cert")));
+    if (!der.isEmpty())
+        m_probeChain.insert(static_cast<int>(depth), der);
+
+    // OpenSSL checks the chain from the top down: depth 0 comes last
+    if (depth == 0)
+        QTimer::singleShot(0, this, &WifiController::finishProbe);
+}
+
+void WifiController::handleProbeStateChanged(uint state, uint) {
+    if (m_probing && state == kActiveConnectionDeactivated)
+        QTimer::singleShot(0, this, &WifiController::finishProbe);
+}
+
+void WifiController::stopProbe() {
+    m_probeTimer.stop();
+    QDBusConnection::systemBus().disconnect(
+        kWpaSupplicantService, QString(), kWpaSupplicantInterface, QStringLiteral("Certification"),
+        this, SLOT(handleCertification(QVariantMap))
+    );
+    if (!m_probeActivePath.isEmpty()) {
+        QDBusConnection::systemBus().disconnect(
+            kNetworkManagerService, m_probeActivePath, kNetworkManagerActiveInterface, QStringLiteral("StateChanged"),
+            this, SLOT(handleProbeStateChanged(uint,uint))
+        );
+        // fails harmlessly when NetworkManager already took it down
+        callMethod(
+            kNetworkManagerService,
+            kNetworkManagerPath,
+            kNetworkManagerInterface,
+            QStringLiteral("DeactivateConnection"),
+            {QVariant::fromValue(QDBusObjectPath(m_probeActivePath))}
+        );
+    }
+    m_probeActivePath.clear();
+    m_probing = false;
+    m_actionInProgress = false;
+    updateBusyState();
+}
+
+// Trust on first use, step 2: show the chain to the user.
+void WifiController::finishProbe() {
+    if (!m_probing)
+        return;
+    stopProbe();
+    setInfoMessage({});
+
+    const EnterpriseLogin login = m_probeLogin;
+    m_probeLogin = {};
+    const QMap<int, QByteArray> chain = m_probeChain;
+    m_probeChain.clear();
+
+    if (!chain.contains(0)) {
+        setErrorMessage(QStringLiteral(
+            "%1 stopped before it showed its certificate. Check the user name, anonymous identity and method."
+        ).arg(login.ssid));
+        return;
+    }
+
+    m_reviewLogin = login;
+    m_reviewDecision = EnterpriseTrust::evaluate(chain, QSslConfiguration::systemCaCertificates());
+
+    QVariantMap review;
+    review.insert(QStringLiteral("ssid"), login.ssid);
+    review.insert(QStringLiteral("pinnable"), m_reviewDecision.pinnable);
+    review.insert(QStringLiteral("serverNames"), m_reviewDecision.serverNames.join(QStringLiteral(", ")));
+    review.insert(QStringLiteral("issuer"), m_reviewDecision.issuer);
+    review.insert(QStringLiteral("rootName"), m_reviewDecision.rootName);
+    review.insert(QStringLiteral("rootSource"), m_reviewDecision.rootSource);
+    review.insert(QStringLiteral("fingerprint"), m_reviewDecision.rootFingerprint);
+    review.insert(QStringLiteral("reason"), m_reviewDecision.reason);
+    m_certificateReview = review;
+    emit certificateReviewChanged();
+}
+
+// Trust on first use, step 3. With a pinnable chain this saves the root and
+// the server names; without one, the user chose to connect without a check.
+void WifiController::trustCertificate() {
+    if (m_certificateReview.isEmpty())
+        return;
+    const EnterpriseLogin login = m_reviewLogin;
+    const EnterpriseTrust::Decision decision = m_reviewDecision;
+    clearCertificateReview();
+    clearMessages();
+    activateEnterprise(login, decision.pinnable ? decision.rootDer : QByteArray(), decision.pinnable ? decision.serverNames : QStringList());
+}
+
+void WifiController::rejectCertificate() {
+    clearCertificateReview();
+}
+
+void WifiController::clearCertificateReview() {
+    m_reviewLogin = {};
+    m_reviewDecision = {};
+    if (m_certificateReview.isEmpty())
+        return;
+    m_certificateReview.clear();
+    emit certificateReviewChanged();
 }
 
 #include "WifiController.moc"

@@ -71,4 +71,5 @@ package() {
   install -Dm644 chillpill.desktop "$pkgdir/usr/share/applications/chillpill.desktop"
   install -Dm644 chillpill-config.desktop "$pkgdir/usr/share/applications/chillpill-config.desktop"
   install -Dm644 config.jsonc "$pkgdir/usr/share/$_pkgname/config.jsonc.example"
+  install -Dm644 dbus/chillpill-wpa-supplicant.conf "$pkgdir/usr/share/dbus-1/system.d/chillpill-wpa-supplicant.conf"
 }

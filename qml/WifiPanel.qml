@@ -21,6 +21,7 @@ Item {
   property bool forgetOpen: false      // hero card forget footer
   property bool heroActive: false      // keyboard selection is on the hero card
   property string identityDraft: ""
+  property var enterpriseDraft: ({})    // 802.1X options of the open prompt
 
   readonly property color accent: Theme.netConnected
   readonly property color accentHover: Qt.lighter(accent, 1.1)
@@ -47,6 +48,7 @@ Item {
     passwordPromptSsid = ""
     passwordDraft = ""
     identityDraft = ""
+    enterpriseDraft = ({})
   }
 
   // reveal a cut-off row
@@ -348,7 +350,9 @@ Item {
       Rectangle {
         id: hero
         Layout.fillWidth: true
-        Layout.preferredHeight: 53
+        // the server check card needs the room; the hero says "not connected" then anyway
+        Layout.preferredHeight: trustCard.open ? 0 : 53
+        visible: !trustCard.open
         radius: 18
         color: {
           if (heroActive && wifiPanel.linked) return Theme.bg4
@@ -660,10 +664,11 @@ Item {
         }
       }
 
-      // network list
+      // network list; the trust card below takes its space while it is open
       Item {
         Layout.fillWidth: true
-        Layout.fillHeight: true
+        Layout.fillHeight: !trustCard.open
+        visible: !trustCard.open
         opacity: wifiPanel.stage(2)
         transform: Translate { y: (1 - wifiPanel.stage(2)) * 8 }
 
@@ -712,6 +717,7 @@ Item {
             function restorePrompt() {
               if (!promptOpen) return
               netPrompt.setIdentity(wifiPanel.identityDraft)
+              netPrompt.setOptions(wifiPanel.enterpriseDraft)
               netPrompt.setText(wifiPanel.passwordDraft)
               netPrompt.focusField()
             }
@@ -758,11 +764,13 @@ Item {
                 wifiPanel.revealGroup(netGroup)
               }
 
+              onResized: wifiPanel.revealGroup(netGroup)
               onEdited: (text) => wifiPanel.passwordDraft = text
               onIdentityEdited: (text) => wifiPanel.identityDraft = text
+              onOptionsEdited: (options) => wifiPanel.enterpriseDraft = options
 
-              onSubmitted: (password, identity) => {
-                WifiController.connectToNetwork(netRow.ssid, password, identity)
+              onSubmitted: (password, identity, enterprise) => {
+                WifiController.connectToNetwork(netRow.ssid, password, identity, enterprise)
                 wifiPanel.closePrompt()
               }
 
@@ -848,6 +856,146 @@ Item {
                 : "nothing out there. touch grass"
             color: Theme.fg4
             font { family: Theme.fontFamily; pixelSize: 12 }
+          }
+        }
+      }
+
+      // 802.1X trust on first use: the server certificate of a new network
+      Rectangle {
+        id: trustCard
+        readonly property var review: WifiController.certificateReview
+        readonly property bool open: review.ssid !== undefined
+        readonly property bool pinnable: open && review.pinnable === true
+        // keyboard: Return trusts a pinnable server; without a pin, Return
+        // cancels, so an unchecked connection always takes a deliberate Tab
+        onOpenChanged: if (open) Qt.callLater(() => (pinnable ? trustButton : cancelButton).forceActiveFocus())
+        Layout.fillWidth: true
+        Layout.fillHeight: open
+        Layout.preferredHeight: open ? trustColumn.implicitHeight + trustButtons.height + 32 : 0
+        Layout.maximumHeight: Layout.preferredHeight
+        visible: open
+        clip: true
+        radius: 14
+        color: Theme.bgD
+
+        component Field: Row {
+          property string label: ""
+          property string value: ""
+          width: parent.width
+          visible: value.length > 0
+          spacing: 8
+          Text {
+            id: fieldLabel
+            width: 52
+            text: parent.label
+            color: Theme.fg4
+            font { family: Theme.fontFamily; pixelSize: 9 }
+          }
+          Text {
+            width: parent.width - fieldLabel.width - parent.spacing
+            text: parent.value
+            color: Theme.fg
+            wrapMode: Text.WrapAnywhere
+            font { family: Theme.fontFamily; pixelSize: 9 }
+          }
+        }
+
+        component CardButton: Rectangle {
+          id: cardButton
+          property string label: ""
+          property bool primary: false
+          signal clicked()
+          activeFocusOnTab: true
+          Keys.onReturnPressed: clicked()
+          Keys.onEnterPressed: clicked()
+          Keys.onSpacePressed: clicked()
+          Keys.onEscapePressed: WifiController.rejectCertificate()
+          border.width: activeFocus ? 1 : 0
+          border.color: Theme.fg
+          width: buttonText.implicitWidth + 24
+          height: 28
+          radius: 14
+          color: primary ? (trustCard.pinnable ? Theme.fg3 : Theme.warning) : Qt.rgba(Theme.fg.r, Theme.fg.g, Theme.fg.b, 0.10)
+          scale: buttonMouse.pressed ? 0.95 : 1
+          Behavior on scale { NumberAnimation { duration: 120 } }
+          Text {
+            id: buttonText
+            anchors.centerIn: parent
+            text: cardButton.label
+            color: cardButton.primary ? Theme.bg : Theme.fg
+            font { family: Theme.fontFamily; pixelSize: 10 }
+          }
+          MouseArea {
+            id: buttonMouse
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: cardButton.clicked()
+          }
+        }
+
+        // the details scroll in a short panel; the buttons stay in sight
+        Flickable {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.bottom: trustButtons.top
+          anchors.margins: 12
+          anchors.bottomMargin: 8
+          contentHeight: trustColumn.implicitHeight
+          boundsBehavior: Flickable.StopAtBounds
+          clip: true
+
+          Column {
+            id: trustColumn
+            width: parent.width
+            spacing: 6
+
+            Text {
+              width: parent.width
+              text: (trustCard.pinnable ? "Trust " : "Cannot check ") + (trustCard.review.ssid || "") + (trustCard.pinnable ? "?" : "")
+              color: trustCard.pinnable ? Theme.fg : Theme.warning
+              wrapMode: Text.Wrap
+              font { family: Theme.fontFamily; pixelSize: 11; bold: true }
+            }
+
+            Text {
+              width: parent.width
+              text: trustCard.pinnable
+                  ? "Check the fingerprint with your network admin. A server that does not match is refused later."
+                  : (trustCard.review.reason || "") + " Without a check, a fake access point with this name can read your login."
+              color: Theme.fg4
+              wrapMode: Text.Wrap
+              font { family: Theme.fontFamily; pixelSize: 9 }
+            }
+
+            Field { label: "server"; value: trustCard.review.serverNames || "" }
+            Field { label: "issuer"; value: trustCard.review.issuer || "" }
+            Field {
+              label: "root"
+              value: (trustCard.review.rootName || "")
+                     + (trustCard.review.rootSource === "system" ? " (trusted by this computer)"
+                        : trustCard.review.rootSource === "server" ? " (sent by the server)" : "")
+            }
+            Field { label: "SHA-256"; value: trustCard.review.fingerprint || "" }
+          }
+        }
+
+        Row {
+          id: trustButtons
+          anchors.left: parent.left
+          anchors.bottom: parent.bottom
+          anchors.margins: 12
+          spacing: 8
+          CardButton {
+            id: trustButton
+            label: trustCard.pinnable ? "Trust and connect" : "Connect without check"
+            primary: true
+            onClicked: WifiController.trustCertificate()
+          }
+          CardButton {
+            id: cancelButton
+            label: "Cancel"
+            onClicked: WifiController.rejectCertificate()
           }
         }
       }

@@ -73,7 +73,8 @@ This fork lives at [github.com/lanjak/ChillPill-Shell](https://github.com/lanjak
 - Quickshell starts in QApplication mode, which tray menus need.
 - The clock rolls the digits that change, like the cpu, ram and netSpeed modules.
 - Bar text uses greyscale antialiasing. With subpixel antialiasing set on the desktop, some text showed coloured edges.
-- Wi-Fi with NetworkManager: an 802.1X (enterprise) network shows "enterprise" and asks for a user name and a password. The panel connects with PEAP and MSCHAPv2 and does not check the server certificate. Networks that need a certificate or another EAP method still need `nmcli` or `nm-connection-editor`.
+- Wi-Fi with NetworkManager: an 802.1X (enterprise) network shows "enterprise" and asks for a user name and a password. The line under the password opens the method (PEAP or TTLS), the inner method (MSCHAPv2, GTC or PAP) and the anonymous identity. The default is PEAP with MSCHAPv2.
+- Trust on first use for 802.1X: before it sends the password, the panel reads the server certificate and shows the server name, the root CA and its SHA-256 fingerprint. "Trust and connect" saves that root and the server names in the profile, so a later server that does not match is refused before the password step. When the server does not send its root and the system does not trust the issuer, the panel cannot pin it and offers "Connect without check" instead. This needs NetworkManager with wpa_supplicant (not iwd) and the D-Bus rule `dbus/chillpill-wpa-supplicant.conf`, which the package and `install.sh` install: it lets members of `wheel` receive the wpa_supplicant `Certification` signal.
 
 **Fixes**
 - The power buttons in the mini dashboard showed empty boxes. They now use the Nerd Font.

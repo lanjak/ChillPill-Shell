@@ -25,6 +25,11 @@ if [[ -e /usr/share/applications/chillpill-config.desktop ]]; then
    rm /usr/share/applications/chillpill-config.desktop
 fi
 
+if [[ -e /usr/share/dbus-1/system.d/chillpill-wpa-supplicant.conf ]]; then
+   rm /usr/share/dbus-1/system.d/chillpill-wpa-supplicant.conf
+   systemctl reload dbus.service 2>/dev/null
+fi
+
 if [[ -e /etc/systemd/user/chillpill-shell.service ]]; then
    rm /etc/systemd/user/chillpill-shell.service
 fi

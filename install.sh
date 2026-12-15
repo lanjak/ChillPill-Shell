@@ -194,6 +194,11 @@ info "Copying app launchers"
 install -m 644 chillpill.desktop /usr/share/applications
 install -m 644 chillpill-config.desktop /usr/share/applications
 
+# Wi-Fi trust on first use: wheel may receive wpa_supplicant's Certification signal
+info "Copying the D-Bus rule for the Wi-Fi server check"
+install -Dm644 dbus/chillpill-wpa-supplicant.conf /usr/share/dbus-1/system.d/chillpill-wpa-supplicant.conf
+systemctl reload dbus.service 2>/dev/null || warn "Reload D-Bus (or reboot) before you join an 802.1X network"
+
 # set correct permissions at last
 info "Setting up right permissions"
 
