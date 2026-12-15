@@ -289,6 +289,15 @@ qs ipc -p /usr/share/chillpill-shell call theme apply whiteghost
 qs ipc -p /usr/share/chillpill-shell call theme apply ""         # back to the OG dark theme
 ```
 
+## MacBook Notch
+
+On a MacBook with a notch (Asahi Linux), add `"notch"` to `pillModules` where the bar
+should split, for example `["volume", "workspaces", "notch", "clock", "network"]`.
+On a screen whose kernel driver reports the notch (`/sys/class/drm/card*-<output>/cutout_geometry`
+while `notch` reads `shown`), the bar leaves a gap at the notch and keeps it at the center of the
+screen. The pill opens its panels, OSDs and notifications below the notch strip. On other
+screens the entry does nothing. A change to the notch setting needs a shell restart.
+
 ## Custom Pill Modules
 
 Besides the built-in Quickshell modules (`battery`, `workspaces`, `network`, `clock`, `vpn`, `notifications` etc.), `pillModules` also accepts

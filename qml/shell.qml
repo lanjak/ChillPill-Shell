@@ -458,11 +458,37 @@ ShellRoot {
       }
     }
 
+    // the hardware notch on this screen (MacBook panels under Asahi Linux)
+    NotchCutout {
+      id: notch
+      screenName: panelWindow.screen ? panelWindow.screen.name : ""
+      logicalWidth: panelWindow.screen ? panelWindow.screen.width : 0
+    }
+
     // main dynamic pill bar
     Rectangle {
       id: box
       anchors.top: parent.top
       anchors.horizontalCenter: parent.horizontalCenter
+      // only the module row shows (no panel, OSD, popup or notification)
+      readonly property bool barOnly: !cliphistOpen
+           && !notificationModule.active
+           && !mediaAutoOpened
+           && !controlCenter
+           && !dashboard
+           && !powerMenu
+           && activeOsd === ""
+           && !wallpaperSwitcherOpen
+           && !themePicker
+           && sysmon === ""
+           && !spotlight
+      // a "notch" entry in pillModules opts in: the bar leaves a gap at the
+      // hardware notch, and everything else opens below the notch strip
+      readonly property bool notchGap: notch.active && Config.pillModules.indexOf("notch") !== -1
+      readonly property real notchWidth: notch.cutoutWidth
+      anchors.topMargin: notchGap && !barOnly
+        ? Math.max(0, notch.stripHeight + 4 - (Config.pillNotch ? 0 : Config.pillTopMargin)) : 0
+      Behavior on anchors.topMargin { NumberAnimation { duration: 225; easing.type: Easing.OutExpo } }
       readonly property bool revealed: Config.pillNotch || !Config.pillOnHover
         || panelWindow.pillHoverActive
         || controlCenter

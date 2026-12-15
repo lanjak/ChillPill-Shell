@@ -6,17 +6,7 @@ Row {
   id: row
   anchors.centerIn: parent
   spacing: 13 * Config.pillScale
-  opacity: !box.cliphistOpen
-           && !notificationModule.active
-           && !mediaAutoOpened
-           && !box.controlCenter
-           && !box.dashboard
-           && !box.powerMenu
-           && box.activeOsd === ""
-           && !box.wallpaperSwitcherOpen
-           && !box.themePicker
-           && box.sysmon === ""
-           && !box.spotlight ? 1 : 0
+  opacity: box.barOnly ? 1 : 0
   visible: opacity > 0
 
   Behavior on opacity { NumberAnimation { duration: 100 } }
@@ -41,13 +31,35 @@ Row {
     onHoveredChanged: box.hovered = hovered
   }
 
+  // Width of the "notch" entry: the notch plus the difference between the
+  // modules on its left and right, so that the notch sits at the center of the
+  // row (and of the screen) with no module under it.
+  readonly property real notchEntryWidth: {
+    if (!box.notchGap) return 0
+    let left = 0, right = 0, afterNotch = false
+    for (let i = 0; i < modules.count; i++) {
+      const entry = modules.itemAt(i)
+      if (!entry) continue
+      if (entry.isNotch) { afterNotch = true; continue }
+      if (!entry.visible) continue
+      if (afterNotch) right += entry.implicitWidth + row.spacing
+      else left += entry.implicitWidth + row.spacing
+    }
+    // the row is drawn at box.scale (dpiScale)
+    return box.notchWidth / box.dpi + Math.abs(left - right)
+  }
+
   Repeater {
+    id: modules
     model: Config.pillModules
     delegate: Item {
       id: wrapper
       anchors.verticalCenter: parent.verticalCenter
-      implicitWidth: moduleLoader.implicitWidth
-      implicitHeight: moduleLoader.implicitHeight
+      // "notch" is the gap at the hardware notch, not a module
+      readonly property bool isNotch: modelData === "notch"
+      implicitWidth: isNotch ? row.notchEntryWidth : moduleLoader.implicitWidth
+      // Row skips items with a zero width or height
+      implicitHeight: isNotch ? 1 : moduleLoader.implicitHeight
 
       // pillModules entries can be a module name ('clock'), a waybar-style
       // custom module object ({ "run": "...", ... }) handled by CustomBarModule.qml,
@@ -63,12 +75,14 @@ Row {
         return null
       }
       // a module can also report empty (the tray module with no icons) to drop out of the row and its spacing
-      visible: (!isCustom || (isTray ? trayItemFor(String(modelData.tray)) !== null : !!modelData.run))
+      visible: isNotch ? box.notchGap
+               : (!isCustom || (isTray ? trayItemFor(String(modelData.tray)) !== null : !!modelData.run))
                && !(moduleLoader.item && moduleLoader.item.empty === true)
 
       Loader {
         id: moduleLoader
         anchors.fill: parent
+        active: !isNotch
         source: isTray ? "TrayModule.qml"
               : isCustom ? "CustomBarModule.qml" : moduleFile(modelData)
         // every bar module builds in parallel off the GUI thread, so the pill
@@ -138,6 +152,7 @@ Row {
       }
       HoverHandler {
         id: hoverHandler
+        enabled: !isNotch
         cursorShape: isCustom
           ? (isTray || modelData.click
              ? Qt.PointingHandCursor : Qt.ArrowCursor)
