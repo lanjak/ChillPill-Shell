@@ -78,6 +78,7 @@ This fork lives at [github.com/lanjak/ChillPill-Shell](https://github.com/lanjak
 **Fixes**
 - The power buttons in the mini dashboard showed empty boxes. They now use the Nerd Font.
 - A WPA3-only (SAE) network did not connect from the Wi-Fi panel, because the panel always asked NetworkManager for WPA-PSK.
+- With two Wi-Fi devices, the panel used the first one even when NetworkManager did not manage it. It now uses the first managed device.
 - Tooltips on a monitor to the right of the first monitor were off screen. Each tooltip now shows on its own pill's monitor.
 - The weather forecast temperatures always showed 0.
 - Weather icon colours now follow theme changes without a new fetch.

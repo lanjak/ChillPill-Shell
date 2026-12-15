@@ -57,6 +57,7 @@ constexpr auto kConnmanService = "net.connman";
 constexpr auto kRootPath = "/";
 
 constexpr uint kWifiDeviceType = 2;
+constexpr uint kDeviceStateUnmanaged = 10;
 constexpr uint kAccessPointPrivacyFlag = 0x1;
 // NM_802_11_AP_SEC_KEY_MGMT_* bits of the AccessPoint WpaFlags and RsnFlags
 constexpr uint kKeyMgmtPsk = 0x100;
@@ -1191,6 +1192,8 @@ void WifiController::refreshStateInternal() {
         QStringLiteral("Devices")
     ));
 
+    // the first Wi-Fi device that NetworkManager manages; an unmanaged one
+    // (for example an internal card next to a USB adapter) only as a fallback
     QString nextWifiDevicePath;
     for (const QDBusObjectPath &devicePath : devices) {
         const uint deviceType = getProperty(
@@ -1200,10 +1203,21 @@ void WifiController::refreshStateInternal() {
             QStringLiteral("DeviceType")
         ).toUInt();
 
-        if (deviceType == kWifiDeviceType) {
+        if (deviceType != kWifiDeviceType)
+            continue;
+
+        const uint deviceState = getProperty(
+            kNetworkManagerService,
+            devicePath.path(),
+            kNetworkManagerDeviceInterface,
+            QStringLiteral("State")
+        ).toUInt();
+        if (deviceState != kDeviceStateUnmanaged) {
             nextWifiDevicePath = devicePath.path();
             break;
         }
+        if (nextWifiDevicePath.isEmpty())
+            nextWifiDevicePath = devicePath.path();
     }
 
     m_wifiDevicePath = nextWifiDevicePath;
