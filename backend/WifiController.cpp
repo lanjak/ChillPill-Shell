@@ -825,7 +825,6 @@ void WifiController::connectToNetwork(const QString &ssid, const QString &passwo
         }
         EnterpriseLogin login;
         login.ssid = trimmedSsid;
-        login.accessPointPath = accessPointPath;
         login.identity = identity.trimmed();
         login.password = password;
         login.eap = enterprise.value(QStringLiteral("eap"), QStringLiteral("peap")).toString();
@@ -2175,7 +2174,10 @@ bool WifiController::activateEnterprise(const EnterpriseLogin &login, const QByt
         {
             QVariant::fromValue(settings),
             QVariant::fromValue(QDBusObjectPath(m_wifiDevicePath)),
-            QVariant::fromValue(QDBusObjectPath(login.accessPointPath))
+            // "/": NetworkManager picks an access point of the SSID. The path
+            // from the list goes stale while the user reads the certificate,
+            // and NetworkManager refuses a path that left the scan list.
+            QVariant::fromValue(QDBusObjectPath(QString::fromLatin1(kRootPath)))
         }
     );
     m_actionInProgress = false;
@@ -2198,11 +2200,6 @@ bool WifiController::activateEnterprise(const EnterpriseLogin &login, const QByt
 // each certificate of the chain in a Certification signal. Receiving these
 // needs the D-Bus rule in dbus/chillpill-wpa-supplicant.conf.
 void WifiController::startEnterpriseProbe(const EnterpriseLogin &login) {
-    if (!isValidPath(login.accessPointPath)) {
-        setErrorMessage(QStringLiteral("Selected network is no longer available."));
-        return;
-    }
-
     m_probeLogin = login;
     m_probeChain.clear();
     m_probeActivePath.clear();
@@ -2239,7 +2236,7 @@ void WifiController::startEnterpriseProbe(const EnterpriseLogin &login) {
         {
             QVariant::fromValue(settings),
             QVariant::fromValue(QDBusObjectPath(m_wifiDevicePath)),
-            QVariant::fromValue(QDBusObjectPath(login.accessPointPath)),
+            QVariant::fromValue(QDBusObjectPath(QString::fromLatin1(kRootPath))),
             QVariant::fromValue(options)
         }
     );

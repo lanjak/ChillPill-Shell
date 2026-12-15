@@ -1034,9 +1034,8 @@ Item {
           anchors.rightMargin: 12
           text: WifiController.errorMessage
           color: Theme.warning
+          // all of it: NetworkManager errors run long, and a cut one cannot be read anywhere else
           wrapMode: Text.Wrap
-          maximumLineCount: 2
-          elide: Text.ElideRight
           font { family: Theme.fontFamily; pixelSize: 10 }
         }
       }

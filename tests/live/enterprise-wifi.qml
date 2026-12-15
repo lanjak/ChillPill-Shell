@@ -9,6 +9,9 @@
 //       reject  probe, print the review, cancel
 //       saved   connect the saved profile (after "trust"), report the result
 //       blocked probe without the D-Bus rule: expects the "stopped before" error
+//       stale   probe, then wait until the network leaves the list and comes
+//               back (stop hostapd for about 40 s, then start it again), then
+//               trust: the access point object of the first scan is gone
 // Prints RESULT lines and quits with 0 when the step did what it expects.
 import QtQuick
 import PillBackend
@@ -19,6 +22,14 @@ QtObject {
     readonly property string step: Qt.application.arguments[Qt.application.arguments.length - 1]
     property bool asked: false
     property bool reviewed: false
+    property bool wentAway: false
+
+    function listed() {
+        const model = WifiController.networks
+        for (let i = 0; i < model.rowCount(); ++i)
+            if (model.data(model.index(i, 0), 257) === ssid) return true
+        return false
+    }
 
     function log(s) { console.log("RESULT " + s) }
     function done(ok) { log(ok ? "PASS" : "FAIL"); Qt.exit(ok ? 0 : 1) }
@@ -40,7 +51,17 @@ QtObject {
     }
 
     property Timer poll: Timer { interval: 1000; repeat: true; running: true; onTriggered: root.tryConnect() }
-    property Timer deadline: Timer { interval: 60000; running: true; onTriggered: { root.log("timeout"); root.done(false) } }
+    // "stale": trust only after the access point left the scan list and came back
+    property Timer staleWait: Timer {
+        interval: 3000; repeat: true
+        onTriggered: {
+            WifiController.refreshNetworks(true)
+            const seen = root.listed()
+            if (!seen && !root.wentAway) { root.wentAway = true; root.log("network left the list") }
+            if (seen && root.wentAway) { stop(); root.log("network is back, trust"); WifiController.trustCertificate() }
+        }
+    }
+    property Timer deadline: Timer { interval: root.step === "stale" ? 180000 : 60000; running: true; onTriggered: { root.log("timeout"); root.done(false) } }
 
     property Connections c: Connections {
         target: WifiController
@@ -50,6 +71,7 @@ QtObject {
             root.log("review " + JSON.stringify(r))
             root.reviewed = true
             if (root.step === "reject") { WifiController.rejectCertificate(); root.done(WifiController.certificateReview.ssid === undefined); return }
+            if (root.step === "stale") { root.staleWait.start(); return }
             WifiController.trustCertificate()
         }
         function onErrorMessageChanged() {
@@ -63,8 +85,8 @@ QtObject {
         function onCurrentSsidChanged() {
             root.log("current " + WifiController.currentSsid)
             if (WifiController.currentSsid !== root.ssid) return
-            if (root.step === "blocked" || (root.step === "trust" && !root.reviewed)) { root.log("connected without a review"); root.done(false) }
-            else if (root.step === "trust" || root.step === "saved") root.done(true)
+            if (root.step === "blocked" || ((root.step === "trust" || root.step === "stale") && !root.reviewed)) { root.log("connected without a review"); root.done(false) }
+            else if (root.step === "trust" || root.step === "saved" || root.step === "stale") root.done(true)
         }
     }
 }

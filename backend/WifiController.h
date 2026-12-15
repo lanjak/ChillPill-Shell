@@ -118,7 +118,6 @@ private:
 
     struct EnterpriseLogin {
         QString ssid;
-        QString accessPointPath;
         QString identity;
         QString password;
         QString eap;
